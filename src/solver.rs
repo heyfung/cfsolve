@@ -349,6 +349,45 @@ impl Browser {
         Ok((clearance, token))
     }
 
+    /// Clears the challenge page the server returns for `page` in a session that already carries
+    /// `cookies`, and reports the cookies the cleared session holds afterwards.
+    ///
+    /// Seeding a stale or forged `cf_clearance` is how a caller makes Cloudflare present the
+    /// challenge again on an address that would otherwise answer 200.
+    pub async fn clear_with_cookies(
+        &self,
+        page: &Url,
+        cookies: &[(String, String)],
+        options: &Options,
+    ) -> Result<(Clearance, Vec<(String, String)>), Error> {
+        let client = self.client(options)?;
+        for (name, value) in cookies {
+            client.add_cookie(&format!("{name}={value}"), page);
+        }
+        let sink = options.sink.as_deref().unwrap_or(&Discard);
+        let (document, navigation) = open(&client, Start::Navigate(page)).await?;
+        let outcome = session::native(
+            &client,
+            sink,
+            document,
+            navigation,
+            &self.page,
+            Expect::ChallengePage,
+            &self.solve,
+        )
+        .await
+        .map_err(Error::classify)?;
+        let Outcome::Cleared(clearance) = outcome else {
+            return Err(Error::NotChallenged);
+        };
+        let cookies = client
+            .cookies(page)
+            .into_iter()
+            .map(|cookie| (cookie.name().to_string(), cookie.value().to_string()))
+            .collect();
+        Ok((clearance, cookies))
+    }
+
     /// Posts `body` to `url` through this device's transport, seeding `cookies`, so a request can
     
 

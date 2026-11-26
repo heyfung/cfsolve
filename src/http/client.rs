@@ -25,10 +25,14 @@ use super::decode;
 use super::header_order::{HeaderOrder, RequestKind, Slot};
 use crate::engine::Engine;
 
+/// Redirects a navigation may follow. The AuthKit sign-in chain alone is six hops
+/// (`/sign-up` → WorkOS authorize → cursor.com → authenticate → `/bootstrap`), so the usual
+/// limit of five stops a legitimate flow with "too many redirects".
+const MAXIMUM_REDIRECTS: usize = 10;
+
 /// HTTP client configured from the browser fingerprint. Shared by all session requests to
 /// preserve cookies and transport settings.
-pub struct BrowserClient {
-    pub(super) http: Client,
+pub struct BrowserClient {    pub(super) http: Client,
     /// The cookies the browser holds, `cf_clearance` among them once a challenge page clears.
     pub(super) jar: Arc<Jar>,
     /// User agent and client hints from the profile, overridden by `transport.headers`.
@@ -108,11 +112,37 @@ impl BrowserClient {
         }
         requests.headers.check_own(&own)?;
         let jar = Arc::new(Jar::default());
+        // Redirect hops are invisible otherwise; CFSOLVE_TRACE_REDIRECT prints each one.
+        let redirect = if std::env::var_os("CFSOLVE_TRACE_REDIRECT").is_some() {
+            Policy::custom(|attempt| {
+                let short = |uri: &wreq::Uri| {
+                    uri.to_string().replace("https://authenticator.cursor.sh", "")
+                };
+                eprintln!(
+                    "redirect[{}] {} -> {} ({})",
+                    attempt.previous.len(),
+                    attempt
+                        .previous
+                        .last()
+                        .map(short)
+                        .unwrap_or_else(|| "<start>".to_owned()),
+                    short(&attempt.uri),
+                    attempt.status
+                );
+                if attempt.previous.len() >= MAXIMUM_REDIRECTS {
+                    attempt.error("too many redirects")
+                } else {
+                    attempt.follow()
+                }
+            })
+        } else {
+            Policy::limited(MAXIMUM_REDIRECTS)
+        };
         let mut builder = Client::builder()
             .emulation(emulation)
             .default_headers(headers)
             .cookie_provider(Arc::clone(&jar))
-            .redirect(Policy::limited(5))
+            .redirect(redirect)
             .timeout(Duration::from_secs(30));
         if let Some(proxy) = proxy {
             builder = builder.proxy(Proxy::all(proxy)?);
