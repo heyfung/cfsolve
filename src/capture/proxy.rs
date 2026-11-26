@@ -335,8 +335,7 @@ impl CaptureProxy {
         }
         let method = parts.method;
         let mut upstream = self
-            .client
-            .proxy_fetch(method.clone(), url, headers, body)
+            .fetch_with_retry(method.clone(), url, headers, body)
             .await?;
         if let Some(kind) = kept(&method, url, &self.config.challenge_host, &upstream.headers) {
             self.traffic().keep(logged, kind, decoded_body(&upstream));
@@ -414,7 +413,38 @@ impl CaptureProxy {
             eprintln!("{url}: the POST response did not decode; forwarding anyway");
         }
         self.sessions.lock()[session].record(post);
+        // 立刻落盘：Windows 上进程常被强杀，等 shutdown 会丢掉全部 session
+        self.sessions.write_all(&self.config.out_dir);
+        let _ = self.traffic().write(&self.config.out_dir);
         Ok(passthrough(upstream))
+    }
+
+    /// Fetches upstream, retrying a few times. Cloudflare's challenge iframe responses are
+    /// frequently slow through a residential proxy, and a single timeout aborts the whole
+    /// capture, so retry before giving up.
+    async fn fetch_with_retry(
+        &self,
+        method: Method,
+        url: &str,
+        headers: HeaderMap,
+        body: Bytes,
+    ) -> Result<Proxied> {
+        let mut last: Option<anyhow::Error> = None;
+        for attempt in 1..=3 {
+            match self
+                .client
+                .proxy_fetch(method.clone(), url, headers.clone(), body.clone())
+                .await
+            {
+                Ok(upstream) => return Ok(upstream),
+                Err(error) => {
+                    eprintln!("{url}: upstream attempt {attempt} failed: {error:#}");
+                    last = Some(error);
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                }
+            }
+        }
+        Err(last.unwrap_or_else(|| anyhow::anyhow!("no upstream attempt ran")))
     }
 
     async fn forward(&self, url: &str, headers: HeaderMap, body: Bytes) -> Result<ProxyResponse> {
@@ -430,6 +460,11 @@ impl CaptureProxy {
     fn rewrite_iframe(&self, url: &str, upstream: &Proxied) -> Option<Vec<u8>> {
         let encoding = header_value(&upstream.headers, header::CONTENT_ENCODING);
         let html = String::from_utf8(http::decode_body(&upstream.body, &encoding).ok()?).ok()?;
+        // Turnstile widgets (AuthKit and friends) live in the challenge-platform iframe and carry
+        // `_cf_chl_opt`; ordinary application pages never do, so skip them without noise.
+        if !html.contains("_cf_chl_opt") {
+            return None;
+        }
         let scanned = challenge::inline_javascript(&html).and_then(|javascript| {
             let parsed = ParsedScript::parse("iframe.js", &javascript)?;
             let strings = deobfuscate::inline_strings(&javascript)?;
@@ -632,3 +667,5 @@ fn decode_program(url: &Url, response_body: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests;
+
+

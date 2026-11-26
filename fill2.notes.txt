@@ -1,0 +1,11 @@
+warning: btls-sys@0.5.6: applying post quantum crypto patch to boringssl
+warning: btls-sys@0.5.6: applying patch to boringssl
+warning: btls-sys@0.5.6: applying loongarch patch to boringssl
+warning: btls-sys@0.5.6: applying windows cross compile patch to boringssl
+    Finished `release` profile [optimized] target(s) in 0.38s
+     Running `target\release\examples\fill_profile.exe profiles\chrome-148-win.json capture-out\flush1 capture-out\flush2`
+Error: reading capture-out\flush1\traffic.json
+
+Caused by:
+    系统找不到指定的文件。 (os error 2)
+error: process didn't exit successfully: `target\release\examples\fill_profile.exe profiles\chrome-148-win.json capture-out\flush1 capture-out\flush2` (exit code: 1)

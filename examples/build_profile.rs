@@ -21,7 +21,13 @@ fn main() -> Result<()> {
     let capture = CapturedSession::read(Path::new(&path))?;
     let source = capture.source_beside(Path::new(&path))?;
     let program = capture.program()?;
-    let mut answers = Answers::capture(&source, &program, capture.probe_payload()?)?;
+    // CFSOLVE_PAYLOAD=page 用最后一条 payload 构 challenge-page-answers，默认用探针 payload
+    let payload = if env::var("CFSOLVE_PAYLOAD").as_deref() == Ok("page") {
+        capture.last_payload().context("the capture has no page payload")?
+    } else {
+        capture.probe_payload()?
+    };
+    let mut answers = Answers::capture(&source, &program, payload)?;
     if let Some(path) = arguments.next() {
         answers.measure_stylesheets(
             &source,
@@ -33,3 +39,4 @@ fn main() -> Result<()> {
     println!("{}", serde_json::to_string_pretty(&answers)?);
     Ok(())
 }
+

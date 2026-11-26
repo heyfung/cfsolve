@@ -110,6 +110,14 @@ impl Channel<'_> {
         self.sink.json(&name, &submission.plaintext)?;
         let body = self.encoder.encode(&submission.plaintext);
         timing::sleep_until(submission.send_at).await;
+        if std::env::var_os("CFSOLVE_TRACE_TIMING").is_some() {
+            eprintln!(
+                "trace: {} send_at={} actual={}",
+                stage.prefix(),
+                submission.send_at,
+                crate::performance_clock::epoch_ms()
+            );
+        }
         self.post(body, stage).await
     }
 

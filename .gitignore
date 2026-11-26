@@ -5,3 +5,11 @@
 /proxy-ca/
 /captures/
 *.sh
+# capture-proxy session dumps (large, machine-local)
+/capture-out/
+/capture-live*/
+/capture-ca/
+# scratch
+.tmp-*
+*.old.json
+/capture-ref-*/

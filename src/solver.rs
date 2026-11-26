@@ -203,6 +203,202 @@ impl Browser {
         Ok(clearance)
     }
 
+    /// Clears the page's challenge (when the server sends one) and then solves `widget` on the
+    /// same session, so the returned token and the clearance cookie come from one browser.
+    pub async fn solve_after_clear_cookies(
+        &self,
+        page: &Url,
+        widget: Option<Widget>,
+        options: &Options,
+    ) -> Result<(Option<Clearance>, String, Vec<(String, String)>), Error> {
+        let client = self.client(options)?;
+        let sink = options.sink.as_deref().unwrap_or(&Discard);
+        let (document, navigation) = open(&client, Start::Navigate(page)).await?;
+        let first = session::native(
+            &client,
+            sink,
+            document,
+            navigation,
+            &self.page,
+            Expect::Either,
+            &self.solve,
+        )
+        .await
+        .map_err(Error::classify)?;
+        match first {
+            Outcome::Token(token) => {
+                let cookies = client
+                    .cookies(page)
+                    .into_iter()
+                    .map(|c| (c.name().to_string(), c.value().to_string()))
+                    .collect();
+                Ok((None, token, cookies))
+            }
+            Outcome::Cleared(clearance) => {
+                // 用 blank 页解 widget：widget 由 cfsolve 自己渲染，且 clearance 仍在这个 client 的 jar 里
+                let blank = FetchedPage {
+                    url: page.clone(),
+                    status: StatusCode::OK,
+                    html: "<!DOCTYPE html><html><head></head><body></body></html>".to_owned(),
+                    referrer_policy: None,
+                    set_cookies: Vec::new(),
+                };
+                let (document, navigation) = open(&client, Start::Fetched(blank)).await?;
+                let second = session::native(
+                    &client,
+                    sink,
+                    document,
+                    navigation,
+                    &self.page,
+                    Expect::Widget(widget.as_ref()),
+                    &self.solve,
+                )
+                .await
+                .map_err(Error::classify)?;
+                match second {
+                    Outcome::Token(token) => {
+                        let cookies = client
+                            .cookies(page)
+                            .into_iter()
+                            .map(|c| (c.name().to_string(), c.value().to_string()))
+                            .collect();
+                        Ok((Some(clearance), token, cookies))
+                    }
+                    Outcome::Cleared(_) => Err(Error::Config(anyhow::anyhow!(
+                        "the page is still a challenge page after clearing"
+                    ))),
+                }
+            }
+        }
+    }
+    /// Clears the page's challenge (when the server sends one) and then solves `widget` on the
+    /// real page, re-navigating in the same session so the widget reports the site's own HTML,
+    /// DOM, and parent frame instead of a blank stand-in.
+    ///
+    /// Use this when the widget is asked to describe its embedding page: a blank page renders
+    /// the same widget but reports an empty document, which the challenge server can reject at
+    /// the interaction stage.
+    pub async fn solve_after_clear_real_page(
+        &self,
+        page: &Url,
+        widget: Option<Widget>,
+        options: &Options,
+    ) -> Result<(Option<Clearance>, String, Vec<(String, String)>), Error> {
+        let client = self.client(options)?;
+        let sink = options.sink.as_deref().unwrap_or(&Discard);
+        let (document, navigation) = open(&client, Start::Navigate(page)).await?;
+        let first = session::native(
+            &client,
+            sink,
+            document,
+            navigation,
+            &self.page,
+            Expect::Either,
+            &self.solve,
+        )
+        .await
+        .map_err(Error::classify)?;
+        let clearance = match first {
+            Outcome::Token(token) => {
+                let cookies = client
+                    .cookies(page)
+                    .into_iter()
+                    .map(|c| (c.name().to_string(), c.value().to_string()))
+                    .collect();
+                return Ok((None, token, cookies));
+            }
+            Outcome::Cleared(clearance) => clearance,
+        };
+        // 挑战已过：同一个 client 再导航真页面，widget 读到的就是站点自己的 HTML / DOM / 父页面。
+        let (document, navigation) = open(&client, Start::Navigate(page)).await?;
+        let second = session::native(
+            &client,
+            sink,
+            document,
+            navigation,
+            &self.page,
+            Expect::Widget(widget.as_ref()),
+            &self.solve,
+        )
+        .await
+        .map_err(Error::classify)?;
+        match second {
+            Outcome::Token(token) => {
+                let cookies = client
+                    .cookies(page)
+                    .into_iter()
+                    .map(|c| (c.name().to_string(), c.value().to_string()))
+                    .collect();
+                Ok((Some(clearance), token, cookies))
+            }
+            Outcome::Cleared(_) => Err(Error::Config(anyhow::anyhow!(
+                "the page is still a challenge page after clearing"
+            ))),
+        }
+    }
+
+    /// 只要 clearance 与 token 的调用方用的薄封装。
+    pub async fn solve_after_clear(
+        &self,
+        page: &Url,
+        widget: Option<Widget>,
+        options: &Options,
+    ) -> Result<(Option<Clearance>, String), Error> {
+        let (clearance, token, _cookies) =
+            self.solve_after_clear_cookies(page, widget, options).await?;
+        Ok((clearance, token))
+    }
+
+    /// Posts `body` to `url` through this device's transport, seeding `cookies`, so a request can
+    
+
+
+    pub async fn solve_turnstile_with_cookies(
+        &self,
+        turnstile: Turnstile,
+        cookies: &[(String, String)],
+        options: &Options,
+    ) -> Result<String, Error> {
+        let client = self.client(options)?;
+        for (name, value) in cookies {
+            client.add_cookie(&format!("{name}={value}"), &turnstile.url);
+        }
+        let sink = options.sink.as_deref().unwrap_or(&Discard);
+        let Turnstile { url, page, widget } = turnstile;
+        let expect = Expect::Widget(widget.as_ref());
+        let start = match page {
+            PageSource::Navigate => Start::Navigate(&url),
+            PageSource::Html { html, referrer_policy } => Start::Fetched(FetchedPage {
+                url: url.clone(),
+                status: StatusCode::OK,
+                html,
+                referrer_policy,
+                set_cookies: Vec::new(),
+            }),
+            PageSource::Blank => Start::Fetched(FetchedPage {
+                url: url.clone(),
+                status: StatusCode::OK,
+                html: "<!DOCTYPE html><html><head></head><body></body></html>".to_owned(),
+                referrer_policy: None,
+                set_cookies: Vec::new(),
+            }),
+        };
+        let (document, navigation) = open(&client, start).await?;
+        match session::native(&client, sink, document, navigation, &self.page, expect, &self.solve)
+            .await
+            .map_err(Error::classify)?
+        {
+            Outcome::Token(token) => Ok(token),
+            Outcome::Cleared(_) => Err(Error::Config(anyhow::anyhow!(
+                "the page is a challenge page; clear it first"
+            ))),
+        }
+    }
+    /// Builds the browser client this device uses, for callers that need to send their own
+    /// requests with the same fingerprint.
+    pub fn client_for(&self, options: &Options) -> Result<BrowserClient, Error> {
+        self.client(options)
+    }
     fn client(&self, options: &Options) -> Result<BrowserClient, Error> {
         self.transport
             .client(options.proxy.as_deref(), options.trusted_root.as_deref())
@@ -274,3 +470,9 @@ mod tests {
         shared::<Browser>();
     }
 }
+
+
+
+
+
+

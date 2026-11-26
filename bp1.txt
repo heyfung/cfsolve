@@ -1,0 +1,7 @@
+warning: btls-sys@0.5.6: applying post quantum crypto patch to boringssl
+warning: btls-sys@0.5.6: applying patch to boringssl
+warning: btls-sys@0.5.6: applying loongarch patch to boringssl
+warning: btls-sys@0.5.6: applying windows cross compile patch to boringssl
+   Compiling cfsolve v0.1.0 (P:\projects\cfsolve)
+    Finished `release` profile [optimized] target(s) in 2.75s
+     Running `target\release\examples\build_profile.exe capture-out\flush3\sessions\session-0001\capture.json`

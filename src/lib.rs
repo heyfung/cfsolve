@@ -76,6 +76,7 @@ pub use deobfuscate::{Deobfuscated, Unconverged, deobfuscate};
 pub use embedding_page::page::Widget;
 pub use error::Error;
 pub use http::PageDocument;
+pub use http::BrowserClient;
 pub use js::{JsObject, JsValue};
 pub use session::{Clearance, Outcome, Sink, Stage};
 pub use solver::{FetchedPage, Options, PageSource, Turnstile};
@@ -83,3 +84,4 @@ pub use stage2::replay::Answers;
 pub use url::Url;
 pub use wreq::StatusCode;
 pub use wreq::cookie::Cookie;
+

@@ -145,7 +145,111 @@ impl BrowserClient {
     pub fn add_cookie(&self, set_cookie: &str, url: &Url) {
         self.jar.add(set_cookie, url.as_str());
     }
+    /// Posts `body` to `url` through this client, seeding `cookies`, so a request can share the
+    /// exact TLS and HTTP/2 fingerprint that a token was minted with.
+    pub async fn post_with_cookies(
+        &self,
+        url: &Url,
+        cookies: &[(String, String)],
+        headers: &[(String, String)],
+        body: Vec<u8>,
+    ) -> Result<(u16, String, String), wreq::Error> {
+        for (name, value) in cookies {
+            self.add_cookie(&format!("{name}={value}"), url);
+        }
+        let request = self.http.post(url.as_str()).body(body);
+        let supplied: Vec<(&str, Option<&str>)> = headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), Some(value.as_str())))
+            .collect();
+        let response = self.send(request, RequestKind::Form, &supplied).await?;
+        let status = response.status().as_u16();
+        let location = response
+            .headers()
+            .get(wreq::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let text = response.text().await?;
+        Ok((status, location, text))
+    }
 
+    /// Posts `body` with exactly the headers given, skipping the profile's header ordering. The
+    /// TLS and HTTP/2 fingerprint still come from the device transport, but Server-Action headers
+    /// such as `next-action` reach the wire.
+    pub async fn post_raw(
+        &self,
+        url: &Url,
+        cookies: &[(String, String)],
+        headers: &[(String, String)],
+        body: Vec<u8>,
+    ) -> Result<(u16, String, String), wreq::Error> {
+        for (name, value) in cookies {
+            self.add_cookie(&format!("{name}={value}"), url);
+        }
+        let mut request = self.http.post(url.as_str()).body(body);
+        for (name, value) in headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+        let response = request.send().await?;
+        let status = response.status().as_u16();
+        let location = response
+            .headers()
+            .get(wreq::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let text = response.text().await?;
+        Ok((status, location, text))
+    }
+
+    /// 任意方法 + 原样请求头，返回 (状态码, Location, 全部 Set-Cookie, 响应体)。
+    /// 复用设备传输层，确保与签发 clearance 的客户端同指纹。
+    pub async fn request_raw(
+        &self,
+        method: &str,
+        url: &Url,
+        cookies: &[(String, String)],
+        headers: &[(String, String)],
+        body: Option<Vec<u8>>,
+    ) -> Result<(u16, String, Vec<String>, String), wreq::Error> {
+        for (name, value) in cookies {
+            self.add_cookie(&format!("{name}={value}"), url);
+        }
+        let verbs = match method.to_ascii_uppercase().as_str() {
+            "GET" => wreq::Method::GET,
+            "HEAD" => wreq::Method::HEAD,
+            "POST" => wreq::Method::POST,
+            "PUT" => wreq::Method::PUT,
+            other => wreq::Method::from_bytes(other.as_bytes()).unwrap_or(wreq::Method::GET),
+        };
+        let mut request = self.http.request(verbs, url.as_str());
+        if let Some(bytes) = body {
+            request = request.body(bytes);
+        }
+        for (name, value) in headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+        let response = request.send().await?;
+        let status = response.status().as_u16();
+        let location = response
+            .headers()
+            .get(wreq::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let set_cookies: Vec<String> = response
+            .headers()
+            .get_all(wreq::header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok().map(|s| s.to_owned()))
+            .collect();
+        for raw in &set_cookies {
+            self.add_cookie(raw, url);
+        }
+        let text = response.text().await.unwrap_or_default();
+        Ok((status, location, set_cookies, text))
+    }
     /// Creates a test browser using HTTP and the tracked iOS Safari 26 request profile.
     #[cfg(test)]
     pub(super) fn from_http(http: Client) -> Self {
@@ -339,3 +443,7 @@ mod tests {
         assert_eq!(urgency(""), 3);
     }
 }
+
+
+
+
