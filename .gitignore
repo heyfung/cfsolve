@@ -8,6 +8,7 @@
 # capture-proxy session dumps (large, machine-local)
 /capture-out/
 /capture-live*/
+/capture-browser-*/
 /capture-ca/
 # scratch
 .tmp-*
