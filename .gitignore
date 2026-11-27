@@ -14,3 +14,7 @@
 .tmp-*
 *.old.json
 /capture-ref-*/
+/NOTES-*.md
+/bp*.txt
+/fill*.notes.txt
+/mise.toml
