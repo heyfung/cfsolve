@@ -22,6 +22,7 @@ use crate::deobfuscate::{HashMap, HashSet, ast};
 /// and function or class declarations. Parameters and catch bindings do not count as writes:
 /// helpers may use parameter slots whose incoming values are never read.
 #[derive(Default)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(in crate::deobfuscate) struct Bindings {
     writes: HashMap<Id, usize>,
     /// Counted from reference flags, including the object read in `binding.property`.
@@ -36,6 +37,7 @@ pub(in crate::deobfuscate) struct Bindings {
 }
 
 impl Bindings {
+    #[cfg(test)]
     pub(super) fn collect(program: &Program<'_>, scoping: &Scoping) -> Self {
         let mut collect = Collect {
             scoping,
@@ -44,6 +46,23 @@ impl Bindings {
         };
         collect.visit_program(program);
         collect.bindings
+    }
+
+    /// Recollect every use, retaining table allocations but no facts from the old tree.
+    pub(super) fn refresh(&mut self, program: &Program<'_>, scoping: &Scoping) {
+        let mut bindings = std::mem::take(self);
+        bindings.writes.clear();
+        bindings.reads.clear();
+        bindings.copies.clear();
+        bindings.parameters.clear();
+        bindings.mapped.clear();
+        let mut collect = Collect {
+            scoping,
+            bindings,
+            arguments: false,
+        };
+        collect.visit_program(program);
+        *self = collect.bindings;
     }
 
     pub(in crate::deobfuscate) fn write_count(&self, id: &Id) -> usize {
@@ -231,6 +250,29 @@ impl<'a> Visit<'a> for Collect<'_> {
 #[cfg(test)]
 mod tests {
     use crate::deobfuscate::testing;
+
+    #[test]
+    fn refresh_reuses_storage_without_retaining_previous_uses() {
+        let allocator = oxc::allocator::Allocator::default();
+        let (mut program, mut analysis) = crate::deobfuscate::pipeline::parse(
+            &allocator,
+            "function f(a,b) { let c=a; a++; return arguments[0]+c+b; }",
+        )
+        .unwrap();
+        let expected = super::Bindings::collect(&program, &analysis.scoping);
+        assert!(!expected.writes.is_empty());
+        assert!(!expected.reads.is_empty());
+        assert!(!expected.copies.is_empty());
+        assert!(!expected.parameters.is_empty());
+        assert!(!expected.mapped.is_empty());
+        for _ in 0..3 {
+            analysis.refresh(&program);
+            assert_eq!(analysis.bindings, expected);
+        }
+        program.body.clear();
+        analysis.refresh(&program);
+        assert_eq!(analysis.bindings, super::Bindings::default());
+    }
 
     #[test]
     fn counts_writes_and_references() {

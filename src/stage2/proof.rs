@@ -78,6 +78,105 @@ impl Challenge {
     /// Runs workers with independent budgets and incrementing nonces. On equal scores, the
     /// first reply wins, matching the message handler.
     pub fn search(&self, starts: &[u32], budget: Duration, costs: &WorkerCosts) -> Result<Answer> {
+        if std::env::var_os("CFSOLVE_PROOF_PARALLEL").is_some() {
+            return self.search_parallel(starts, budget, costs);
+        }
+        self.search_cooperative(starts, budget, costs)
+    }
+
+    /// Drives independent worker clocks on one thread. The browser round-trip delays
+    /// overlap; they need not each occupy a native core while no hash is being computed.
+    fn search_cooperative(
+        &self,
+        starts: &[u32],
+        budget: Duration,
+        costs: &WorkerCosts,
+    ) -> Result<Answer> {
+        use sha2::Digest;
+
+        anyhow::ensure!(!starts.is_empty(), "proof workers produced no answer");
+        let startup =
+            Samples::try_new(&costs.startup_ms, 1000.0, "proof worker startup")?.pick()?;
+        let samples = Samples::try_new(&costs.digest_us, 1e6, "proof digest round trip")?;
+        let digests = starts
+            .iter()
+            .map(|_| samples.pick())
+            .collect::<Result<Vec<_>>>()?;
+        worker_timing::spin_until(Instant::now(), startup)?;
+        let began = Instant::now();
+        struct Worker {
+            next: u64,
+            answer: Answer,
+            due: Instant,
+            pending: bool,
+            finished: bool,
+        }
+        let mut workers: Vec<Worker> = starts
+            .iter()
+            .map(|&start| Worker {
+                next: u64::from(start),
+                answer: Answer::default(),
+                due: began,
+                pending: false,
+                finished: false,
+            })
+            .collect();
+        let mut remaining = workers.len();
+        let mut best = Answer::default();
+        while remaining != 0 {
+            let mut next_due = None;
+            for (worker, &cost) in workers.iter_mut().zip(&digests) {
+                if worker.finished {
+                    continue;
+                }
+                let now = Instant::now();
+                if now >= worker.due {
+                    // A digest is delivered after its measured round trip. A zero
+                    // budget still computes and delivers one digest per worker.
+                    if worker.pending && now.duration_since(began) >= budget {
+                        let answer = std::mem::take(&mut worker.answer);
+                        let hashes = best.hashes + answer.hashes;
+                        if best.hashes == 0 || answer.leading_zeros > best.leading_zeros {
+                            best = answer;
+                        }
+                        best.hashes = hashes;
+                        worker.finished = true;
+                        remaining -= 1;
+                        continue;
+                    }
+                    let nonce = format!("{}{}", self.prefix, worker.next);
+                    worker.next += 1;
+                    let digest = Sha256::new()
+                        .chain_update(nonce.as_bytes())
+                        .chain_update(self.suffix.as_bytes())
+                        .finalize();
+                    let zeros = leading_zeros(&digest);
+                    if worker.answer.hashes == 0 || zeros > worker.answer.leading_zeros {
+                        worker.answer.nonce = nonce;
+                        worker.answer.leading_zeros = zeros;
+                    }
+                    worker.answer.hashes += 1;
+                    worker.pending = true;
+                    worker.due = now
+                        .checked_add(cost)
+                        .context("proof digest delay is beyond the clock's range")?;
+                }
+                next_due = Some(next_due.map_or(worker.due, |due: Instant| due.min(worker.due)));
+            }
+            if let Some(due) = next_due {
+                let now = Instant::now();
+                worker_timing::spin_until(now, due.saturating_duration_since(now))?;
+            }
+        }
+        Ok(best)
+    }
+
+    fn search_parallel(
+        &self,
+        starts: &[u32],
+        budget: Duration,
+        costs: &WorkerCosts,
+    ) -> Result<Answer> {
         // The workers are created together, so they share one start-up delay.
         let startup =
             Samples::try_new(&costs.startup_ms, 1000.0, "proof worker startup")?.pick()?;
@@ -285,5 +384,42 @@ mod tests {
             "a zero budget still hashes once per worker"
         );
         assert!(answer.nonce.starts_with("current-ray|123|2|"));
+    }
+
+    #[test]
+    fn cooperative_workers_keep_independent_rates_and_real_proof() {
+        use sha2::Digest;
+        let challenge = Challenge {
+            prefix: "ray|clock|iteration|".into(),
+            suffix: "suffix".into(),
+        };
+        let costs = WorkerCosts {
+            startup_ms: vec![2.0],
+            digest_us: vec![100.0],
+        };
+        let began = Instant::now();
+        let answer = challenge
+            .search_cooperative(&[1, 1000, 2000], Duration::from_millis(30), &costs)
+            .unwrap();
+        assert!(began.elapsed() >= Duration::from_millis(32));
+        assert!(
+            answer.hashes >= 150 && answer.hashes <= 3 * 301,
+            "{}",
+            answer.hashes
+        );
+        let digest = Sha256::new()
+            .chain_update(answer.nonce.as_bytes())
+            .chain_update(challenge.suffix.as_bytes())
+            .finalize();
+        assert_eq!(answer.leading_zeros, leading_zeros(&digest));
+        assert!(
+            challenge
+                .search_cooperative(&[], Duration::ZERO, &costs)
+                .is_err()
+        );
+        let zero = challenge
+            .search_cooperative(&[1, 2, 3], Duration::ZERO, &costs)
+            .unwrap();
+        assert_eq!(zero.hashes, 3);
     }
 }

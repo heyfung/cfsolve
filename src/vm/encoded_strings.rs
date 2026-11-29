@@ -26,6 +26,7 @@ use std::rc::Rc;
 use oxc::syntax::operator::{BinaryOperator, LogicalOperator, UnaryOperator};
 
 use super::output::{Constant, Effect, Exit, Listing, Path, Term};
+use super::register_facts::RegisterFacts;
 use super::{HashMap, dataflow, disassemble};
 use crate::js;
 
@@ -272,7 +273,7 @@ impl<'listing> Program<'listing> {
                 .is_none_or(|actual| actual == *expected)
         });
         for (register, fact) in writes {
-            dataflow::assign(known, register, fact);
+            known.assign(register, fact);
         }
         feasible
     }
@@ -530,7 +531,13 @@ enum Fact<'listing> {
     Decoder(u32),
 }
 
-type Facts<'listing> = BTreeMap<u8, Fact<'listing>>;
+type Facts<'listing> = RegisterFacts<Fact<'listing>>;
+
+impl dataflow::Facts for Facts<'_> {
+    fn meet(&mut self, other: &Self) -> bool {
+        self.intersect(other)
+    }
+}
 
 /// What a decoder returns for each text, if a string.
 type Decoded = HashMap<String, Option<Rc<str>>>;

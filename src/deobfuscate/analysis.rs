@@ -165,7 +165,16 @@ impl<'a> Analysis<'a> {
 
     /// Recollects uses from the rewritten tree while keeping the original binding identities.
     pub(super) fn refresh(&mut self, program: &Program<'a>) {
-        self.bindings = Bindings::collect(program, &self.scoping)
+        self.bindings.refresh(program, &self.scoping)
+    }
+
+    #[cfg(test)]
+    pub(super) fn assert_current_bindings(&self, program: &Program<'a>) {
+        assert_eq!(
+            self.bindings,
+            Bindings::collect(program, &self.scoping),
+            "a binding-preserving rewrite changed reference counts"
+        );
     }
 
     /// Checks whether a symbol or an unresolved global already uses `name`.

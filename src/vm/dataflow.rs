@@ -1,12 +1,12 @@
 //! Forward dataflow analysis of listing control flow: [`forward`] follows recorded exits and
 //! keeps the facts all incoming paths share, repeating until they stop changing.
 
-use std::collections::btree_map::Entry;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
 use std::iter;
 use std::ops::ControlFlow;
 
-use super::{Listing, Path};
+use super::{HashMap, Listing, Path};
 
 /// Facts known on entry to an instruction.
 pub(crate) trait Facts: Clone {
@@ -42,7 +42,9 @@ pub(crate) fn forward<'listing, F: Facts, B>(
     entries: impl IntoIterator<Item = (u32, F)>,
     mut transfer: impl FnMut(u32, &'listing Path, &mut F) -> ControlFlow<B, bool>,
 ) -> ControlFlow<B, BTreeMap<u32, F>> {
-    let mut incoming = BTreeMap::new();
+    // Propagation performs many keyed lookups but never iterates this table.
+    // Keep the external, deterministic sorted result at the boundary only.
+    let mut incoming = HashMap::default();
     let mut pending = VecDeque::new();
     for (pc, facts) in entries {
         reach(&mut incoming, &mut pending, pc, facts);
@@ -64,16 +66,11 @@ pub(crate) fn forward<'listing, F: Facts, B>(
             }
         }
     }
-    ControlFlow::Continue(incoming)
+    ControlFlow::Continue(incoming.into_iter().collect())
 }
 
 /// Merges incoming `facts` at `pc`, revisiting `pc` if facts are lost.
-fn reach<F: Facts>(
-    incoming: &mut BTreeMap<u32, F>,
-    pending: &mut VecDeque<u32>,
-    pc: u32,
-    facts: F,
-) {
+fn reach<F: Facts>(incoming: &mut HashMap<u32, F>, pending: &mut VecDeque<u32>, pc: u32, facts: F) {
     match incoming.entry(pc) {
         Entry::Vacant(vacant) => {
             vacant.insert(facts);
@@ -147,5 +144,53 @@ mod tests {
             "the two ways in from 0 disagree on register 2, only the loop's way in knows \
              register 3, and a position past the program is reached with what leads there"
         );
+    }
+
+    #[test]
+    fn propagation_keeps_entry_order_and_returns_sorted_facts() {
+        let mut listing = Listing::default();
+        for pc in [3, 5, 7] {
+            listing.instructions.insert(
+                pc,
+                Instruction {
+                    pc,
+                    key: 0,
+                    opcode: 0,
+                    paths: vec![path(vec![], Exit::Return)],
+                },
+            );
+        }
+        let mut visited = Vec::new();
+        let result = forward(
+            &listing,
+            [7, 11, 3, 5].map(|pc| (pc, Constants::new())),
+            |pc, _, _| {
+                visited.push(pc);
+                ControlFlow::<u32, bool>::Continue(true)
+            },
+        );
+        assert_eq!(visited, vec![7, 3, 5]);
+        let ControlFlow::Continue(result) = result else {
+            panic!("unexpected break")
+        };
+        assert_eq!(
+            result.keys().copied().collect::<Vec<_>>(),
+            vec![3, 5, 7, 11]
+        );
+        visited.clear();
+        let result = forward(
+            &listing,
+            [7, 3, 5].map(|pc| (pc, Constants::new())),
+            |pc, _, _| {
+                visited.push(pc);
+                if pc == 3 {
+                    ControlFlow::Break(pc)
+                } else {
+                    ControlFlow::Continue(true)
+                }
+            },
+        );
+        assert_eq!(result, ControlFlow::Break(3));
+        assert_eq!(visited, vec![7, 3]);
     }
 }

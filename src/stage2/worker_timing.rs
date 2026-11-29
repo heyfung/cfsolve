@@ -3,6 +3,7 @@
 //! variation in machine load.
 
 use std::hint;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
@@ -42,6 +43,13 @@ pub(super) fn spin_until(start: Instant, delay: Duration) -> Result<()> {
     let deadline = start
         .checked_add(delay)
         .context("worker cost delay is beyond the clock's range")?;
+    // Preserve sub-millisecond pacing, but do not burn a core throughout worker startup
+    // or longer browser round trips. Keep a margin for scheduler wake-up latency.
+    if let Some(remaining) = deadline.checked_duration_since(Instant::now())
+        && remaining > Duration::from_millis(1)
+    {
+        thread::sleep(remaining - Duration::from_micros(100));
+    }
     while Instant::now() < deadline {
         hint::spin_loop();
     }

@@ -14,6 +14,10 @@ use tokio::runtime::Builder;
 use crate::cli::Entry;
 use crate::io::Artifacts;
 
+#[cfg(all(target_os = "linux", feature = "perf-alloc"))]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> Result<()> {
     let Some(arguments) = cli::parse(env::args_os().skip(1))? else {
         println!("{}", cli::USAGE);
@@ -31,7 +35,12 @@ fn main() -> Result<()> {
         trusted_root,
         sink: Some(Arc::new(artifacts)),
     };
-    let runtime = Builder::new_multi_thread().enable_all().build()?;
+    // A CLI handles one solve. Large server core counts must not create dozens
+    // of idle scheduler threads in every concurrently launched child process.
+    let runtime = Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
     runtime.block_on(async {
         match arguments.entry {
             Entry::Iframe(iframe) => browser.prepare(iframe, &options).await,

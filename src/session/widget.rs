@@ -247,6 +247,9 @@ fn analyze_probes(sink: &dyn Sink, source: &Source, program: &[u8]) -> Result<An
 
 /// Saves the program's encoder and payload field map.
 fn save_encoder(sink: &dyn Sink, program: &ExtractedProgram) -> Result<()> {
+    if !sink.enabled("encoder.json") && !sink.enabled("payload-fields.json") {
+        return Ok(());
+    }
     let encoder_json = program.encoder_json();
     sink.json("encoder.json", &encoder_json)?;
     sink.json("payload-fields.json", &encoder_json.payload_fields)

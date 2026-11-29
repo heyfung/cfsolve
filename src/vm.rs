@@ -20,6 +20,7 @@ mod interpret;
 mod machine;
 mod output;
 mod packed_names;
+mod register_facts;
 mod registers;
 mod session;
 mod value;

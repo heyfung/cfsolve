@@ -9,6 +9,7 @@ use cfsolve::Sink;
 /// Saves session artifacts as they become available so diagnostics survive later failures.
 pub struct Artifacts {
     directory: PathBuf,
+    compact: bool,
 }
 
 impl Artifacts {
@@ -29,12 +30,19 @@ impl Artifacts {
                 return Err(error).with_context(|| format!("reading {}", directory.display()));
             }
         }
-        Ok(Self { directory })
+        let compact = std::env::var("CFSOLVE_COMPACT").is_ok_and(|value| value == "1");
+        Ok(Self { directory, compact })
     }
 }
 
 impl Sink for Artifacts {
+    fn enabled(&self, name: &str) -> bool {
+        !self.compact || name == "completion.json"
+    }
     fn artifact(&self, name: &str, contents: &[u8]) -> Result<()> {
+        if !self.enabled(name) {
+            return Ok(());
+        }
         let path = self.directory.join(name);
         std::fs::write(&path, contents).with_context(|| format!("writing {}", path.display()))
     }
@@ -64,5 +72,27 @@ mod tests {
             "{error}"
         );
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn compact_output_keeps_the_complete_token_artifact() {
+        let directory =
+            std::env::temp_dir().join(format!("challenge-compact-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let artifacts = Artifacts {
+            directory: directory.clone(),
+            compact: true,
+        };
+        assert!(!artifacts.enabled("payload.json"));
+        artifacts.artifact("payload.json", b"diagnostic").unwrap();
+        assert!(!directory.join("payload.json").exists());
+        artifacts
+            .artifact("completion.json", br#"{"token":"complete"}"#)
+            .unwrap();
+        assert_eq!(
+            std::fs::read(directory.join("completion.json")).unwrap(),
+            br#"{"token":"complete"}"#
+        );
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

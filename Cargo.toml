@@ -14,6 +14,8 @@ required-features = ["internals"]
 # and `Error`. The tools in this repository use the rest.
 [features]
 default = ["internals"]
+# Optional allocator for the standalone Linux CLI; library users keep their allocator.
+perf-alloc = ["dep:mimalloc"]
 # The analysis modules behind the solver (deobfuscation, the VM, payloads, and transport), and
 # the capture proxy, which records the challenge payloads a real browser sends.
 internals = [
@@ -80,6 +82,9 @@ rcgen = { version = "0.14", features = ["x509-parser"], optional = true }
 # `CLOCK_MONOTONIC`, the time base Chrome's `performance.now()` is derived from.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.189"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+mimalloc = { version = "=0.1.52", default-features = false, features = ["v2"], optional = true }
 
 # `QueryPerformanceCounter`, the time base Chrome's `performance.now()` is derived from on
 # Windows.

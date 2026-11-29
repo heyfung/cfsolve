@@ -66,6 +66,64 @@ site's real URL.
 | `--proxy <url>` | Send every request through an `http://`, `https://`, `socks5://`, or `socks5h://` proxy. Put credentials in the URL, as in `socks5h://user:password@host:1080`. |
 | `-h`, `--help` | Show help. |
 
+### Production execution
+
+Set `CFSOLVE_COMPACT=1` for token-only production jobs. The CLI still prints the
+complete token and writes `completion.json`, while progress and failures remain
+on stderr. Other diagnostic files and their JSON serialization are skipped. Leave
+this variable unset when collecting debugging artifacts.
+
+For the standalone Linux CLI, `cargo build --locked --release --bin challenge
+--features perf-alloc` enables the optional mimalloc v2 allocator. Library users
+keep their own global allocator. The production comparison uses
+`MIMALLOC_PURGE_DELAY=0` and `MIMALLOC_ARENA_EAGER_COMMIT=0` to return unused pages
+promptly rather than retaining the allocator's default extra resident memory.
+
+The CLI uses two Tokio scheduler threads per process. Proof workers keep separate
+nonces, real SHA-256 results, measured round-trip costs, and the original wall-clock
+budget, but their waiting periods are scheduled cooperatively on one thread.
+`CFSOLVE_PROOF_PARALLEL=1` selects the previous parallel proof scheduler for
+diagnostics or rollback. Long startup delays sleep before a short precision wait.
+
+Every solve already shares one HTTP client and its connection pool. Challenge
+iframe options, POST responses, cookies, and tokens belong to that solve and must
+not be reused as answers to a later challenge. Compact artifacts reduce local I/O;
+they do not remove required network responses or change proxy identity.
+
+The solve path does not embed or launch Node.js or V8. Oxc parses and rewrites
+JavaScript; the Rust interpreter evaluates the supported handler semantics and
+keeps register-dependent values symbolic. Its compiled plans are Rust closures,
+not a machine-code JIT. Browser profiles select observable behavior, native probe
+collectors, and recorded answers; they are not a complete browser renderer.
+
+Encoded-string dataflow uses a compact sorted register-fact vector for byte-sized
+keys, preserving the intersection semantics while avoiding tree-node allocations
+when states are cloned. Balanced joins use a forward merge; very sparse joins
+retain binary lookup. Propagation uses a keyed hash table internally and restores
+the sorted result at its boundary, preserving the FIFO callback order.
+Deobfuscation recollects binding uses after binding-changing rewrites, retaining
+table allocations. Constant-property syntax rewrites preserve those counts (tests
+compare against a fresh collection), and adjacent rounds reuse the previous
+printed result for convergence checks.
+
+Use the `profile_vm` example for offline single-solve stage timing and output
+digests (`analyze`, `listing`, `listing-reuse`, and `deobfuscate`). A program argument
+prefixed with `@` names a JSON array of captured base64 program-file paths.
+Measure on one CPU core when comparing small differences. A pending-worklist
+deduplication trial showed no stable speedup under that control and was reverted;
+sharing one Machine across three response programs also showed no stable benefit,
+so neither cache is enabled in production. Preserve per-program registers/cells
+and compare recovered listings and payloads before enabling broader caches.
+
+`profile_compute <capture-directory> <repeats>` replays the core computation of a
+saved session without HTTP requests. It separately measures deobfuscation with
+stack metadata, initial VM preparation, first-response analysis, and later VM
+responses. Inputs are loaded before timing; output hashing is outside timing.
+It excludes networking/TLS and response decoding, probe networking, scheduled
+waits, proof search, final payload encoding and object teardown after the output
+check. Process CPU measurements of live solves cover those additional local
+costs while excluding time blocked on network responses.
+
 ## Library
 
 Add cfsolve as a path dependency and copy its `[patch]` section, since

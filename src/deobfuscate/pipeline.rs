@@ -58,10 +58,23 @@ pub(super) type Rewrite = for<'a> fn(&mut Program<'a>, &mut Analysis<'a>) -> boo
 struct Step {
     name: &'static str,
     rewrite: Rewrite,
+    refresh_bindings: bool,
 }
 
 const fn step(name: &'static str, rewrite: Rewrite) -> Step {
-    Step { name, rewrite }
+    Step {
+        name,
+        rewrite,
+        refresh_bindings: true,
+    }
+}
+
+const fn step_preserving_bindings(name: &'static str, rewrite: Rewrite) -> Step {
+    Step {
+        name,
+        rewrite,
+        refresh_bindings: false,
+    }
 }
 
 const DECODE: &[Step] = &[
@@ -81,16 +94,16 @@ const LATER: &[Step] = &[
     step("call dispatchers", dispatch::run_all),
     step("merged functions", merged_functions::run),
     step("unused bindings", unused_bindings::run),
-    step("static members", static_members::run),
+    step_preserving_bindings("static members", static_members::run),
     step("helper objects", helper_objects::run),
-    step("static members", static_members::run),
+    step_preserving_bindings("static members", static_members::run),
     step("simplify", simplify::run),
     step("control flow", control_flow::run),
     step("state machines", state_machines::run),
     step("arrow blocks", arrow_blocks::run),
     step("helper objects", helper_objects::run),
     step("unused bindings", unused_bindings::run),
-    step("static members", static_members::run),
+    step_preserving_bindings("static members", static_members::run),
     step("dead properties", dead_properties::run),
     step("simplify", simplify::run),
     step("control flow", control_flow::run),
@@ -184,7 +197,13 @@ fn apply<'a>(
     }
     if changed {
         *version += 1;
-        analysis.refresh(program);
+        if step.refresh_bindings {
+            analysis.refresh(program);
+        }
+        #[cfg(test)]
+        if !step.refresh_bindings {
+            analysis.assert_current_bindings(program);
+        }
     } else {
         unchanged.insert(step.name, *version);
     }
@@ -201,8 +220,8 @@ fn settle<'a>(
 ) -> Option<Unconverged> {
     let mut unchanged = HashMap::default();
     let mut version = 0;
+    let mut before = print(program);
     for _ in 0..MAX_ROUNDS {
-        let before = print(program);
         let mut changed = false;
         for step in steps.clone() {
             changed |= apply(program, analysis, step, &mut version, &mut unchanged);
@@ -218,9 +237,14 @@ fn settle<'a>(
                 }
             }
         }
-        if !changed || print(program) == before {
+        if !changed {
             return None;
         }
+        let after = print(program);
+        if after == before {
+            return None;
+        }
+        before = after;
     }
     Some(Unconverged { rounds: MAX_ROUNDS })
 }
