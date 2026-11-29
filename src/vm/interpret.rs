@@ -19,6 +19,7 @@ mod formula;
 mod frozen;
 mod intrinsic;
 mod mix32;
+mod native_byte;
 mod native_dispatch;
 mod pattern;
 mod plan;

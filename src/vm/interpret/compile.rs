@@ -8,11 +8,13 @@
 use std::cell::RefCell;
 use std::mem;
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 use oxc::syntax::operator::{BinaryOperator, UpdateOperator};
 
 use super::access::{self, Key};
 use super::evaluate::{self, Locals, Location};
+use super::native_byte::NativeByte;
 use super::plan::{Case, Declaration, Expression, Name, Property, Statement, Target};
 use super::run::{Evaluation, Flow, Run, Stop};
 use super::semantics;
@@ -542,6 +544,25 @@ fn update<'ast>(target: &Target<'ast>, operator: UpdateOperator, prefix: bool) -
 /// nonnumeric, switches to general evaluation for that operator and its enclosing operators,
 /// reusing evaluated operands, and returns that general result in `Err`.
 fn number<'ast>(expression: &Expression<'ast>) -> Numeric<'ast> {
+    static NATIVE_BYTE: LazyLock<bool> =
+        LazyLock::new(|| std::env::var("CFSOLVE_NATIVE_BYTE").as_deref() != Ok("0"));
+    let general = general_number(expression);
+    if !*NATIVE_BYTE {
+        return general;
+    }
+    let Some(native) = NativeByte::recognize(expression) else {
+        return general;
+    };
+    code(move |run, locals| {
+        if let Some(number) = native.evaluate(run, locals) {
+            crate::profiling::native_byte();
+            return Ok(Ok(number));
+        }
+        general(run, locals)
+    })
+}
+
+fn general_number<'ast>(expression: &Expression<'ast>) -> Numeric<'ast> {
     let Expression::Arithmetic {
         operator,
         operation,

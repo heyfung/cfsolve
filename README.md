@@ -115,6 +115,12 @@ sharing one Machine across three response programs also showed no stable benefit
 so neither cache is enabled in production. Preserve per-program registers/cells
 and compare recovered listings and payloads before enabling broader caches.
 
+The VM fuses recognized numeric byte-decoding expressions into a native operation.
+Unsupported expression shapes or runtime values use the ordinary evaluator before
+any index update. Set `CFSOLVE_NATIVE_BYTE=0` before starting a process to disable
+this specialization for same-binary comparisons. `CFSOLVE_PROFILE=1` also reports
+the number of byte expressions that actually used the native path.
+
 `profile_compute <capture-directory> <repeats>` replays the core computation of a
 saved session without HTTP requests. It separately measures deobfuscation with
 stack metadata, initial VM preparation, first-response analysis, and later VM
