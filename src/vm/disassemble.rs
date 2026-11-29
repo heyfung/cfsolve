@@ -49,6 +49,7 @@ impl Machine<'_> {
         for &entry in entries {
             walk.enqueue(entry)?;
         }
+        let started = profiling::start();
         let loaded = self.load(program);
         loop {
             while let Some(Position { pc, key }) = walk.queue.pop_front() {
@@ -61,6 +62,8 @@ impl Machine<'_> {
                 break;
             }
         }
+        profiling::record(started, || "stage: decode and explore".into());
+        let started = profiling::start();
         let mut listing = walk.listing;
         // Discovery order must not affect the output.
         listing.functions[1..].sort_unstable();
@@ -68,9 +71,16 @@ impl Machine<'_> {
             (first.compare, &first.string).cmp(&(second.compare, &second.string))
         });
         listing.failures.sort_unstable_by_key(|failure| failure.pc);
+        profiling::record(started, || "stage: sort listing".into());
+        let started = profiling::start();
         fuse_method_calls(&mut listing);
+        profiling::record(started, || "stage: fuse method calls".into());
+        let started = profiling::start();
         packed_names::fold(&mut listing);
+        profiling::record(started, || "stage: fold packed names".into());
+        let started = profiling::start();
         encoded_strings::fold(&mut listing);
+        profiling::record(started, || "stage: fold encoded strings".into());
         profiling::report("VM");
         Ok(listing)
     }

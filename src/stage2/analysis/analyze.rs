@@ -120,13 +120,20 @@ struct ProbeArtifact<'analysis> {
 
 /// Analyzes a probe program using the VM recovered from its session script.
 pub fn analyze(source: &Source, program: &[u8]) -> Result<Analysis> {
+    let started = crate::profiling::start();
     // Include `cf-chl-peek` when resolving hashed comparisons. The worker-fetch probe reads
     // this header but does not store its name as a program string.
     let machine = source.machine()?;
     let listing = machine.disassemble_from(program, &[machine.entry()], &["cf-chl-peek"])?;
+    crate::profiling::record(started, || "analysis: disassemble".into());
+    let started = crate::profiling::start();
     let index = Index::new(&listing);
     let (pool_pc, pool) = index.pool()?;
+    crate::profiling::record(started, || "analysis: build index and pool".into());
+    let started = crate::profiling::start();
     let discovery = discovery::discover(&index, pool)?;
+    crate::profiling::record(started, || "analysis: discover probes".into());
+    let started = crate::profiling::start();
     let mut wrapper: BTreeSet<String> = discovery
         .probes
         .first()
@@ -152,6 +159,8 @@ pub fn analyze(source: &Source, program: &[u8]) -> Result<Analysis> {
             vocabulary.pin(position, names);
         }
     }
+    crate::profiling::record(started, || "analysis: vocabulary".into());
+    let started = crate::profiling::start();
     let mut probes = Vec::new();
     let mut evidence = Vec::new();
     for (position, raw) in discovery.probes.into_iter().enumerate() {
@@ -213,6 +222,8 @@ pub fn analyze(source: &Source, program: &[u8]) -> Result<Analysis> {
             reference,
         });
     }
+    crate::profiling::record(started, || "analysis: recognize probes".into());
+    let started = crate::profiling::start();
     let scan = payload::scan(&index, pool);
     let record_fields = envelope::recover(
         &index,
@@ -225,6 +236,8 @@ pub fn analyze(source: &Source, program: &[u8]) -> Result<Analysis> {
     let payload = scan.layout(&record_fields.counter)?;
     let controller_trace = Trace::recover(source)
         .and_then(|trace| controller_frame(&index, &evidence, trace.push.as_deref()?));
+    crate::profiling::record(started, || "analysis: envelope layout and controller".into());
+    crate::profiling::report("Analysis");
     Ok(Analysis {
         plan: ProbePlan {
             record_fields,
