@@ -235,6 +235,15 @@ impl<'ast> Value<'ast> {
         matches!(self, Self::Symbolic(_))
     }
 
+    /// Converts an owned value into an expression, moving a uniquely owned symbolic tree.
+    /// Shared symbolic trees and other values keep the same snapshot semantics as `expr`.
+    pub(super) fn into_expr(self) -> Term {
+        match self {
+            Self::Symbolic(expr) => Rc::unwrap_or_clone(expr),
+            value => value.expr(),
+        }
+    }
+
     pub(super) fn expr(&self) -> Term {
         match self {
             Self::Undefined => Term::Const(Constant::Undefined),
@@ -332,3 +341,36 @@ const _: () = assert!(
     size_of::<Result<Value, Box<()>>>() == 16,
     "with a stop boxed, an evaluation should be as small as a value"
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn consuming_symbolic_values_preserves_shared_and_unique_trees() {
+        let expression = Term::Get(
+            Box::new(Term::Reg(7)),
+            Box::new(Term::Const(Constant::String("property".into()))),
+        );
+        let unique = Value::symbolic(expression.clone());
+        assert_eq!(unique.into_expr(), expression);
+
+        let shared = Value::symbolic(expression.clone());
+        let retained = shared.clone();
+        assert_eq!(shared.into_expr(), expression);
+        assert_eq!(retained.expr(), expression);
+    }
+
+    #[test]
+    fn consuming_containers_still_snapshots_their_current_contents() {
+        let array = Value::array(vec![Value::Number(3.0), Value::string("x")]);
+        let retained = array.clone();
+        let expected = array.expr();
+        let snapshot = array.into_expr();
+        let Value::Array(elements) = retained else {
+            unreachable!();
+        };
+        elements.borrow_mut()[0] = Value::Number(4.0);
+        assert_eq!(snapshot, expected);
+    }
+}

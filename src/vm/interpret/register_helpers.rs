@@ -31,6 +31,8 @@ pub(crate) enum Helper {
         returns: bool,
     },
     Number,
+    /// Returns a function unchanged after a `typeof` check.
+    Function,
     /// `read(registers, index)`: the register's value.
     Read,
     /// `write(registers, index, value)`: stores the value and returns nothing.
@@ -91,15 +93,29 @@ pub(super) fn recognize(
             test.operator,
             BinaryOperator::StrictInequality | BinaryOperator::Inequality
         )
-        && let Expression::UnaryExpression(kind) = test.left.without_parentheses()
-        && kind.operator == UnaryOperator::Typeof
-        && mix32::is_symbol(script, &kind.argument, value)
-        && matches!(test.right.without_parentheses(),
-            Expression::StringLiteral(text) if text.value == "number")
         && matches!(check.consequent, Statement::ThrowStatement(_))
         && check.alternate.is_none()
     {
-        return Some(Helper::Number);
+        let (kind, text) = match (
+            test.left.without_parentheses(),
+            test.right.without_parentheses(),
+        ) {
+            (Expression::UnaryExpression(kind), Expression::StringLiteral(text))
+            | (Expression::StringLiteral(text), Expression::UnaryExpression(kind)) => (kind, text),
+            _ => return None,
+        };
+        if kind.operator != UnaryOperator::Typeof
+            || !mix32::is_symbol(script, &kind.argument, value)
+        {
+            return None;
+        }
+        // Only successful concrete checks run natively. The interpreter still evaluates the
+        // original throw expression for invalid values and explores symbolic conditions.
+        return match text.value.as_str() {
+            Some("number") => Some(Helper::Number),
+            Some("function") => Some(Helper::Function),
+            _ => None,
+        };
     }
     let [object, value] = parameters[..] else {
         return None;
@@ -463,6 +479,15 @@ pub(super) mod tests {
             Value::symbolic(Term::Reg(7)),
             Value::string("x"),
             Value::string("12"),
+            Value::Undefined,
+            Value::Null,
+            Value::Bool(false),
+            Value::array(Vec::new()),
+            Value::function(Callable::Script {
+                name: None,
+                function,
+                scope: None,
+            }),
         ]);
         for value in values {
             let execute = |native| {
@@ -512,6 +537,49 @@ pub(super) mod tests {
             assert_native_matches_interpreted(source, |script, function| {
                 recognize(script, None, function).is_some()
             });
+        }
+    }
+
+    #[test]
+    fn native_type_guards_match_interpretation() {
+        for source in [
+            "function f(b) { if ('number' !== typeof b) throw new TypeError; return b; }",
+            "function f(b) { if (typeof b != 'number') throw failure(b); return b; }",
+            "function f(b) { if ('function' !== typeof b) throw new TypeError(); return b; }",
+            "function f(b) { if (typeof b !== 'function') throw new TypeError(); return b; }",
+            "function f(b) { if ('function' != typeof b) throw failure(b); return b; }",
+            "function f(b) { if (typeof b != 'function') throw failure(b); return b; }",
+        ] {
+            assert_native_matches_interpreted(source, |script, function| {
+                recognize(script, None, function).is_some()
+            });
+        }
+    }
+
+    #[test]
+    fn native_function_guard_preserves_identity_and_falls_back() {
+        use crate::vm::interpret::intrinsic::Intrinsic;
+
+        let parsed = ParsedScript::parse("t", "function f(b) { return b; }").unwrap();
+        let session = Session::empty(parsed.script());
+        let mut run = Run::method(&session);
+        let value = Value::function(Callable::Script {
+            name: None,
+            function: session.declared("f"),
+            scope: None,
+        });
+        let guard = Intrinsic::Register(Helper::Function);
+        let returned = guard.call(&mut run, std::slice::from_ref(&value)).unwrap();
+        let (Value::Function(original), Value::Function(returned)) = (&value, returned) else {
+            panic!("function guard must return the function");
+        };
+        assert!(std::rc::Rc::ptr_eq(original, &returned));
+        for arguments in [
+            Vec::new(),
+            vec![Value::Number(1.0)],
+            vec![Value::symbolic(Term::Reg(7))],
+        ] {
+            assert!(guard.call(&mut run, &arguments).is_none());
         }
     }
 
@@ -604,6 +672,11 @@ pub(super) mod tests {
             "function f(a,b) { a.other = b; }",
             "function f(a,b) { b.x = 1; }",
             "function f(a,b) { a.i ||= b; }",
+            "function f(a) { if (typeof a !== 'function') throw Error(); sideEffect(); return a; }",
+            "function f(a) { if (typeof a !== 'function') throw Error(); return other; }",
+            "function f(a) { if (typeof other !== 'function') throw Error(); return a; }",
+            "function f(a) { if (typeof a === 'function') throw Error(); return a; }",
+            "function f(a) { if (typeof a !== 'function') throw Error(); else sideEffect(); return a; }",
         ] {
             let parsed = ParsedScript::parse("t", source).expect("test sources parse");
             let script = parsed.script();

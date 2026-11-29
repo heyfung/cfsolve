@@ -84,7 +84,7 @@ pub(super) fn unary_value<'a>(operator: UnaryOperator, argument: Value<'a>) -> V
     };
     concrete
         .filter(|_| !argument.is_symbolic())
-        .unwrap_or_else(|| Value::symbolic(Term::Unary(operator, Box::new(argument.expr()))))
+        .unwrap_or_else(|| Value::symbolic(Term::Unary(operator, Box::new(argument.into_expr()))))
 }
 
 /// Compares concrete values with `===`. Returns `None` for register-dependent comparisons.
@@ -142,7 +142,7 @@ pub(super) fn binary_value<'a>(
         (_, left) => left,
     };
     concrete_binary(operator, &left, &right).unwrap_or_else(|| {
-        let (mut left, mut right) = (left.expr(), right.expr());
+        let (mut left, mut right) = (left.into_expr(), right.into_expr());
         // `undefined === r` and `r === undefined` are one condition.
         let symmetric = matches!(
             operator,
@@ -290,6 +290,37 @@ pub(super) fn property_key(key: &Value<'_>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owned_symbolic_operators_preserve_trees_and_equality_order() {
+        let expression = Term::Get(
+            Box::new(Term::Reg(7)),
+            Box::new(Term::Const(crate::vm::output::Constant::String("x".into()))),
+        );
+        for shared in [false, true] {
+            let value = Value::symbolic(expression.clone());
+            let retained = shared.then(|| value.clone());
+            let unary = unary_value(UnaryOperator::Typeof, value);
+            let expected = Term::Unary(UnaryOperator::Typeof, Box::new(expression.clone()));
+            assert_eq!(unary.expr(), expected);
+            let compared = binary_value(
+                BinaryOperator::StrictEquality,
+                Value::string("function"),
+                unary,
+            );
+            assert_eq!(
+                compared.expr(),
+                Term::Binary(
+                    BinaryOperator::StrictEquality,
+                    Box::new(expected),
+                    Box::new(Value::string("function").expr()),
+                )
+            );
+            if let Some(retained) = retained {
+                assert_eq!(retained.expr(), expression);
+            }
+        }
+    }
 
     fn decide<'a>(operator: BinaryOperator, left: &Value<'a>, right: &Value<'a>) -> bool {
         match concrete_binary(operator, left, right) {

@@ -162,7 +162,12 @@ impl<'definition> Machine<'definition> {
             handler,
             known,
         };
-        let ways = interpret::explore(&invocation).ok_or_else(|| {
+        let started = crate::profiling::start();
+        let explored = interpret::explore(&invocation);
+        crate::profiling::record(started, || {
+            format!("opcode {opcode} handler@{}", handler.span.start)
+        });
+        let ways = explored.ok_or_else(|| {
             fail(Cause::TooManyPaths {
                 opcode,
                 limit: MAXIMUM_PATHS,

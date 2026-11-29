@@ -105,13 +105,15 @@ pub(crate) fn explore<'ast>(invocation: &Invocation<'_, 'ast>) -> Option<Ways<'a
                 }
                 (Some(plan), None) => {
                     let mut run = Run::handler(invocation, decisions);
+                    let mut arguments = run.spare.arguments.pop().unwrap_or_default();
+                    arguments.push(Value::Machine);
                     let mut taken = None;
                     // The last top-level statement started before any decision was consumed.
                     let mut undecided = None;
                     let outcome = run.call_handler(
                         plan,
                         Value::Undefined,
-                        vec![Value::Machine],
+                        arguments,
                         &mut |run, statement, locals| {
                             if run.branches.decided == 0 {
                                 undecided = Some(statement);
@@ -138,12 +140,14 @@ pub(crate) fn explore<'ast>(invocation: &Invocation<'_, 'ast>) -> Option<Ways<'a
                 }
                 (None, _) => {
                     let mut run = Run::handler(invocation, decisions);
+                    let mut arguments = run.spare.arguments.pop().unwrap_or_default();
+                    arguments.push(Value::Machine);
                     let handler = Callable::Script {
                         name: None,
                         function: handler,
                         scope: None,
                     };
-                    let outcome = run.invoke(&handler, Value::Undefined, vec![Value::Machine]);
+                    let outcome = run.invoke(&handler, Value::Undefined, arguments);
                     (run, outcome, Vec::new())
                 }
             };
@@ -179,6 +183,58 @@ pub(crate) fn explore<'ast>(invocation: &Invocation<'_, 'ast>) -> Option<Ways<'a
             *last = false;
         }
         break None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::js::ast::ParsedScript;
+    use crate::vm::output::Exit;
+    use crate::vm::session::Layout;
+
+    #[test]
+    fn repeated_handlers_reuse_their_argument_buffer() {
+        let parsed = ParsedScript::parse(
+            "t",
+            "function f(machine) { if (arguments.length !== 1) throw 7; \
+             if (typeof machine !== 'object') throw 8; }",
+        )
+        .expect("the source parses");
+        for special in [false, true] {
+            let mut session = Session::empty(parsed.script());
+            session.layout = Layout {
+                pc: 240,
+                key: 241,
+                program: 242,
+                cells: 243,
+            };
+            let handler = session.declared("f");
+            // Record decoders bypass the direct handler plan. A Machine argument still
+            // follows normal interpretation, so both exploration call sites recycle it.
+            session.record_decoder = special.then_some(handler);
+            let fields = HashMap::default();
+            let decrypted = Decrypted::default();
+            let invocation = Invocation {
+                session: &session,
+                program: &[],
+                pc: 10,
+                key: 20,
+                handler,
+                fields: &fields,
+                decrypted: &decrypted,
+                known: &[],
+            };
+            for _ in 0..32 {
+                let ways = explore(&invocation).expect("one feasible path");
+                assert!(ways.faults.is_empty());
+                assert_eq!(ways.taken.len(), 1);
+                assert_eq!(ways.taken[0].path.exit, Exit::Next { pc: 10, key: 20 });
+                let spare = session.spare.borrow();
+                assert_eq!(spare.arguments.len(), 1);
+                assert!(spare.arguments[0].is_empty());
+            }
+        }
     }
 }
 

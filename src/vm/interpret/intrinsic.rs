@@ -87,6 +87,12 @@ impl Intrinsic {
                     .filter(|value| matches!(value, Value::Number(_)))
                     .cloned();
             }
+            Self::Register(Helper::Function) => {
+                return arguments
+                    .first()
+                    .filter(|value| matches!(value, Value::Function(_)))
+                    .cloned();
+            }
             Self::Register(Helper::Mask) => {
                 return matches!(arguments.first(), Some(Value::Registers))
                     .then_some(Value::Undefined);
