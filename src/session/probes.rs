@@ -115,6 +115,7 @@ pub(crate) async fn prepare(session: &WidgetSession<'_>, solve: &Solve) -> Resul
         trace: Trace::recover(&session.fetched.source),
         controller: plan.controller_trace.as_deref(),
         globals: &globals,
+        navigator: &profile.facts.navigator,
     };
     let records = records(
         plan,

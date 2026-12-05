@@ -10,8 +10,13 @@ fetch or the HTML of the page.
 
 ## Browser profiles
 
-cfsolve impersonates a specific browser, described by a profile file. One is
-included: `profiles/safari-26-ios.json` (Safari on iPhone).
+cfsolve impersonates a specific browser, described by a profile file. The current
+Windows recording is `profiles/chrome-158-win.json`, validated against Cloudflare
+build `8eb8d769d22a` for embedded Turnstile widgets and challenge pages. Keep it
+with the `profiles/chrome-158-win/` answer directory. See that directory's README
+for the recording scope, transport settings, sanitization, and validation.
+Historical profiles, including Safari on iPhone, remain available; their recorded
+answers must match the embedded reference build.
 
 Each profile references recorded responses to the challenge's browser checks,
 stored as JSON in a directory. Keep each profile with its directory when you
@@ -34,7 +39,7 @@ cargo build --release --bin challenge
 
 ```sh
 ./target/release/challenge --page 'https://example.com/login' /tmp/solve \
-  --solve --fingerprint profiles/safari-26-ios.json
+  --solve --fingerprint profiles/chrome-158-win.json
 ```
 
 On success it prints the token (or `cf_clearance=...`) and sends progress
@@ -48,7 +53,7 @@ it fails on a challenge page.
 
 ```sh
 ./target/release/challenge --page 'https://example.com/login' /tmp/solve \
-  --solve --fingerprint profiles/safari-26-ios.json \
+  --solve --fingerprint profiles/chrome-158-win.json \
   --sitekey 'SITEKEY' --action 'login' --cdata 'CUSTOM_DATA'
 ```
 
@@ -154,7 +159,7 @@ use cfsolve::{Browser, Options, PageSource, Turnstile};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let browser = Browser::read("/path/to/cfsolve/profiles/safari-26-ios.json")?;
+    let browser = Browser::read("/path/to/cfsolve/profiles/chrome-158-win.json")?;
     let options = Options::default();
 
     let turnstile = Turnstile {

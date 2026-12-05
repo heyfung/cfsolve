@@ -30,7 +30,7 @@ use super::trace::Trace;
 use super::vocabulary::{self, Vocabulary};
 use super::{analysis, stylesheets};
 use crate::http::ResponseMetrics;
-use crate::js::{JsObject, JsValue, Options, Payload, json};
+use crate::js::{self, JsObject, JsValue, Options, Payload, json};
 use crate::script::Source;
 
 /// One device's stored answers.
@@ -297,6 +297,8 @@ pub struct Session<'session> {
     pub controller: Option<&'session str>,
     /// Definitions in the current iframe, used to translate audited globals.
     pub globals: &'session Globals,
+    /// Merged navigator facts shared with the worker-navigator collector.
+    pub navigator: &'session JsObject,
 }
 
 impl Session<'_> {
@@ -323,6 +325,7 @@ impl Session<'_> {
                 .as_ref()
                 .context("the environment audit needs the iframe's trace")?;
             refresh_globals(groups, &self.globals.mapping(recorded), self.globals);
+            refresh_navigator(groups, self.navigator);
             refresh_trace(trace, groups, &probe.features, self.controller)?;
         }
         if let Some(values) = fields
@@ -459,6 +462,52 @@ fn refresh_globals(groups: &mut JsObject, mapping: &BTreeMap<String, String>, gl
     }
 }
 
+/// Refreshes only already-recorded navigator readers with the same merged facts as the
+/// worker navigator. Absent or unsupported values retain their captured classification.
+fn refresh_navigator(groups: &mut JsObject, navigator: &JsObject) {
+    // Preserve malformed/unrelated non-array groups rather than replacing their values.
+    let unavailable: Vec<String> = groups
+        .iter()
+        .filter(|(_, members)| !matches!(members, JsValue::Array(_)))
+        .map(|(key, _)| key.clone())
+        .collect();
+    for (key, members) in mem::take(groups) {
+        let JsValue::Array(members) = members else {
+            groups.insert(key, members);
+            continue;
+        };
+        if members.is_empty() {
+            group(groups, key);
+            continue;
+        }
+        for member in members {
+            let current_key = member
+                .as_str()
+                .and_then(|name| name.strip_prefix("n."))
+                .and_then(|property| navigator.get(property))
+                .and_then(navigator_audit_value)
+                .filter(|key| !unavailable.contains(key))
+                .unwrap_or_else(|| key.clone());
+            group(groups, current_key).push(member);
+        }
+    }
+}
+
+/// Audit scalar conventions match VM-installed globals: strings/numbers are their values,
+/// booleans are T/F. Captured language arrays stringify as comma-joined strings. Do not infer
+/// classifications for null, undefined, objects, or arrays with unsupported element types.
+fn navigator_audit_value(value: &JsValue) -> Option<String> {
+    match value {
+        JsValue::String(value) => Some(value.clone()),
+        JsValue::Number(number) if number.is_finite() => Some(js::string(Some(value))),
+        JsValue::Bool(value) => Some(if *value { "T" } else { "F" }.into()),
+        JsValue::Array(values) if values.iter().all(|value| value.as_str().is_some()) => {
+            Some(js::string(Some(value)))
+        }
+        _ => None,
+    }
+}
+
 /// Places this session's trace global in the audit group matching its trace frames. Uses the
 /// recovered controller frame as the second root, or the iframe callback frame if none was
 /// recovered.
@@ -559,6 +608,74 @@ mod tests {
                 "N": ["o._aaaaaaaaaaaaaaaaaaaaaaaa", "o.alert"], "empty": []
             })
         );
+    }
+
+    #[test]
+    fn navigator_audit_uses_the_workers_merged_facts() {
+        let mut groups: JsObject = js::from_value(json!({
+            "8": ["n.hardwareConcurrency", "n.unknown", "screenDepth"],
+            "4": ["n.deviceMemory"], "old-agent": ["n.userAgent"],
+            "en-US": ["n.languages"], "empty": []
+        }))
+        .unwrap();
+        let navigator = js::from_value(json!({
+            "hardwareConcurrency": 6, "deviceMemory": 4,
+            "userAgent": "current-agent", "languages": ["en-US", "fr"],
+            "notAudited": 1
+        }))
+        .unwrap();
+        refresh_navigator(&mut groups, &navigator);
+        assert_eq!(
+            json!(groups),
+            json!({
+                "8": ["n.unknown", "screenDepth"], "6": ["n.hardwareConcurrency"],
+                "4": ["n.deviceMemory"], "current-agent": ["n.userAgent"],
+                "en-US,fr": ["n.languages"], "empty": []
+            })
+        );
+    }
+
+    #[test]
+    fn navigator_audit_preserves_unsupported_and_missing_values() {
+        let mut groups: JsObject = js::from_value(json!({
+            "captured": ["n.null", "n.undefined", "n.object", "n.array", "n.missing", "o.keep"]
+        }))
+        .unwrap();
+        let original = groups.clone();
+        let navigator = JsObject::from_iter([
+            ("null".into(), JsValue::Null),
+            ("undefined".into(), JsValue::Undefined),
+            ("object".into(), json!({})),
+            ("array".into(), json!([false])),
+        ]);
+        refresh_navigator(&mut groups, &navigator);
+        assert_eq!(groups, original);
+    }
+
+    #[test]
+    fn navigator_audit_keeps_boolean_and_number_conventions() {
+        let mut groups: JsObject = js::from_value(json!({
+            "T": ["n.webdriver"], "6": ["n.hardwareConcurrency"], "0": ["other"]
+        }))
+        .unwrap();
+        let navigator = js::from_value(json!({"webdriver": false, "hardwareConcurrency": 8})).unwrap();
+        refresh_navigator(&mut groups, &navigator);
+        assert_eq!(
+            json!(groups),
+            json!({"F": ["n.webdriver"], "8": ["n.hardwareConcurrency"], "0": ["other"]})
+        );
+    }
+
+    #[test]
+    fn navigator_audit_does_not_replace_an_unrelated_non_array_group() {
+        let mut groups: JsObject = js::from_value(json!({
+            "6": null, "8": ["n.hardwareConcurrency"]
+        }))
+        .unwrap();
+        let original = groups.clone();
+        let navigator = js::from_value(json!({"hardwareConcurrency": 6})).unwrap();
+        refresh_navigator(&mut groups, &navigator);
+        assert_eq!(groups, original);
     }
 
     #[test]
